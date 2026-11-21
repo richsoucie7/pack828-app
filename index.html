@@ -237,7 +237,7 @@ textarea.in{min-height:110px;resize:vertical}
 <script>
 /* ===== Paste the Apps Script web app URL (ends in /exec) here ===== */
 const API_URL = 'https://script.google.com/macros/s/AKfycbxt6d8Vl0sCa9zgg9MFU4XHWBNr6vsfiB_lAnYaKzbYrUzRZCfvQGtVsIS222Mi5QmC/exec';
-const APP_VERSION = '1.7.0';
+const APP_VERSION = '1.7.1';
 /* Optional: paste the OAuth Web client ID to turn on "Sign in with Google" (see SETUP.md) */
 const GOOGLE_CLIENT_ID = '254734641252-lap60rn8kjltr0eh4q7mrd8lvml9bphd.apps.googleusercontent.com';
 const googleOn = () => GOOGLE_CLIENT_ID.indexOf('PASTE_') !== 0;
@@ -310,7 +310,7 @@ async function api(action, payload) {
   const res = await fetch(API_URL, {
     method: 'POST', redirect: 'follow',
     headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-    body: JSON.stringify(Object.assign({ action, token: S.token }, payload || {}))
+    body: JSON.stringify(Object.assign({}, payload || {}, { action, token: S.token }))
   });
   const j = await res.json();
   if (!j.ok) {
@@ -586,7 +586,7 @@ async function enablePush(quiet) {
   const token = await m.getToken({ vapidKey: D().push.vapidKey, serviceWorkerRegistration: reg });
   if (!token) throw new Error('This phone did not give a notification address. Try again.');
   if (!quiet || token !== localStorage.getItem('p828.push')) {
-    await api('registerDevice', { token, platform: isIOS ? 'iPhone' : (/android/i.test(navigator.userAgent) ? 'Android' : 'Computer') });
+    await api('registerDevice', { deviceToken: token, platform: isIOS ? 'iPhone' : (/android/i.test(navigator.userAgent) ? 'Android' : 'Computer') });
   }
   localStorage.setItem('p828.push', token);
   localStorage.setItem('p828.pushChecked', String(Date.now()));
@@ -595,7 +595,7 @@ async function enablePush(quiet) {
 async function disablePush() {
   const token = localStorage.getItem('p828.push');
   localStorage.removeItem('p828.push');
-  try { if (token) await api('unregisterDevice', { token }); } catch (e) { /* signed out already */ }
+  try { if (token) await api('unregisterDevice', { deviceToken: token }); } catch (e) { /* signed out already */ }
   try { if (D().push) { const m = await fbMessaging(); await m.deleteToken(); } } catch (e) { /* nothing to delete */ }
 }
 /* Keeps this phone's notification address current (once a day) */
