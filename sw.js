@@ -1,5 +1,5 @@
 // Pack 828 app service worker: keeps the app opening offline. Bump CACHE when you change files.
-const CACHE = 'p828-app-v8';
+const CACHE = 'p828-app-v9';
 const SHELL = ['./', './index.html', './manifest.webmanifest', './icons/icon-96.png', './icons/icon-192.png', './icons/icon-512.png', './icons/maskable-512.png', './icons/apple-touch-icon.png'];
 
 self.addEventListener('install', e => {
@@ -29,4 +29,26 @@ self.addEventListener('fetch', e => {
     }));
   }
   // Everything else (the Apps Script API) goes straight to the network
+});
+
+// Phone notifications: the server sends { title, body, tag, link } through Firebase Cloud Messaging
+self.addEventListener('push', e => {
+  let p = {};
+  try { p = e.data ? e.data.json() : {}; } catch (_) { p = { data: { body: e.data ? e.data.text() : '' } }; }
+  const d = p.data || (p.notification ? { title: p.notification.title, body: p.notification.body } : p);
+  const opts = { body: d.body || '', icon: 'icons/icon-192.png', data: { link: d.link || './' } };
+  if (d.tag) { opts.tag = d.tag; opts.renotify = true; }
+  e.waitUntil(Promise.all([
+    self.registration.showNotification(d.title || 'Pack 828', opts),
+    self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then(list => list.forEach(c => c.postMessage({ type: 'p828-push' })))
+  ]));
+});
+
+self.addEventListener('notificationclick', e => {
+  e.notification.close();
+  const link = (e.notification.data && e.notification.data.link) || './';
+  e.waitUntil(self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then(list => {
+    for (const c of list) if (c.url.indexOf(self.registration.scope) === 0 && 'focus' in c) return c.focus();
+    return self.clients.openWindow(link);
+  }));
 });

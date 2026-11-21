@@ -160,6 +160,9 @@ section{margin-top:28px}
 .stat b{display:block;font-family:var(--display);font-size:26px;color:var(--navy)}
 @media (prefers-color-scheme: dark){ .stat b{color:var(--gold)} }
 .stat span{font-size:13px;color:var(--muted)}
+.stat3 b{font-size:22px}
+.more-act summary{list-style:none;cursor:pointer;margin-top:8px}
+.more-act summary::-webkit-details-marker{display:none}
 select.picker{width:100%;padding:12px;border-radius:10px;border:1px solid var(--line);background:var(--surface);font-weight:600}
 
 /* Bottom sheet */
@@ -234,7 +237,7 @@ textarea.in{min-height:110px;resize:vertical}
 <script>
 /* ===== Paste the Apps Script web app URL (ends in /exec) here ===== */
 const API_URL = 'https://script.google.com/macros/s/AKfycbxt6d8Vl0sCa9zgg9MFU4XHWBNr6vsfiB_lAnYaKzbYrUzRZCfvQGtVsIS222Mi5QmC/exec';
-const APP_VERSION = '1.6.1';
+const APP_VERSION = '1.7.0';
 /* Optional: paste the OAuth Web client ID to turn on "Sign in with Google" (see SETUP.md) */
 const GOOGLE_CLIENT_ID = '254734641252-lap60rn8kjltr0eh4q7mrd8lvml9bphd.apps.googleusercontent.com';
 const googleOn = () => GOOGLE_CLIENT_ID.indexOf('PASTE_') !== 0;
@@ -414,6 +417,7 @@ function homeView() {
     (u.isLeader && L.chatLeaders ? '<a class="btn" ' + linkAttrs(chatLink(L.chatLeaders)) + '>Leader chat</a>' : '') +
     '</div>';
   if (S.installEvt) out += '<p class="banner">Put Pack 828 on your home screen. <button class="link" data-act="install">Install the app</button></p>';
+  else if (pushState() === 'off' && !localStorage.getItem('p828.pushAsk')) out += '<p class="banner">Get a notice for announcements and news about your scout. <button class="link" data-act="pushOn">Turn on notifications</button> <button class="link" style="color:var(--muted)" data-act="pushLater">Not now</button></p>';
   else if (isIOS && !isStandalone() && !localStorage.getItem('p828.iosHint')) out += '<p class="banner">Put Pack 828 on your Home Screen: tap Share, then Add to Home Screen. <button class="link" data-act="iosHint">Got it</button></p>';
   out += announcementsView(false) + todosView(false);
   const bals = D().balances || [];
@@ -523,11 +527,101 @@ function scoutsView() {
   out += '<section><div class="sec-head"><h2>Advancement</h2>' + ((D().links || {}).scoutbook ? '<a class="link" href="' + esc(D().links.scoutbook) + '" target="_blank" rel="noopener">Open Scoutbook</a>' : '') + '</div>' +
     (tree.length ? tree.map(g => rankGroupHtml(g, sc.name, g.key === openKey)).join('')
       : '<div class="list"><div class="none">Nothing yet. Adventures and requirements show up here from Scoutbook, and leaders can log den progress as it happens.</div></div>') + '</section>';
+  out += activityHtml(sc.name);
   out += '<section><div class="sec-head"><h2>Recent sign-ins</h2></div><div class="list">' +
     (att.length ? att.slice(0, 8).map(a => '<div class="row" style="cursor:default"><div class="grow"><div class="t">' + esc(a.event || 'Pack event') + '</div><div class="s">' + esc(shortDate(a.date)) + '</div></div></div>').join('')
       : '<div class="none">No sign-ins yet this pack year. Families sign in at each meeting with the QR code.</div>') + '</div></section>';
   return out;
 }
+/* Service, conservation, camping and hiking from Scoutbook's activity log (all-time totals) */
+function activityHtml(name) {
+  const list = (D().activity || []).filter(a => a.scout === name).sort((a, b) => String(b.start).localeCompare(String(a.start)));
+  if (!list.length) return '';
+  const n1 = n => String(Math.round(n * 10) / 10);
+  const sum = (t, f) => list.filter(a => a.type === t).reduce((n, a) => n + (a[f] || 0), 0);
+  const svc = sum('Service', 'hours'), cons = sum('Conservation', 'hours'), nights = sum('Camping', 'nights'), miles = sum('Hiking', 'miles');
+  const amount = a => a.type === 'Camping' ? (a.nights ? n1(a.nights) + (a.nights === 1 ? ' night' : ' nights') : '')
+    : a.type === 'Hiking' ? (a.miles ? n1(a.miles) + (a.miles === 1 ? ' mile' : ' miles') : '')
+    : (a.hours ? n1(a.hours) + (a.hours === 1 ? ' hour' : ' hours') : '');
+  const row = a => '<div class="row" style="cursor:default"><div class="grow"><div class="t">' + esc(a.name) + '</div><div class="s">' +
+    esc([a.start ? fmtDay(new Date(a.start), { month: 'short', day: 'numeric', year: 'numeric' }) : '', amount(a), a.location].filter(Boolean).join(', ')) +
+    '</div></div><span class="pill info">' + esc(a.type) + '</span></div>';
+  return '<section><div class="sec-head"><h2>Activity</h2></div>' +
+    '<div class="stat stat3" style="margin-top:0"><div><b>' + n1(svc) + '</b><span>Service hours</span></div><div><b>' + n1(nights) + '</b><span>Nights camping</span></div><div><b>' + n1(miles) + '</b><span>Miles hiked</span></div></div>' +
+    '<p class="small" style="margin:8px 0 0">All-time totals from Scoutbook' + (cons ? '. Conservation service: ' + n1(cons) + (cons === 1 ? ' hour' : ' hours') : '') + '.</p>' +
+    '<div class="list" style="margin-top:12px">' + list.slice(0, 5).map(row).join('') + '</div>' +
+    (list.length > 5 ? '<details class="more-act"><summary class="link">Show all ' + list.length + '</summary><div class="list" style="margin-top:8px">' + list.slice(5).map(row).join('') + '</div></details>' : '') +
+    '</section>';
+}
+
+/* ---------- Phone notifications (Firebase Cloud Messaging) ---------- */
+const FB_VER = '10.12.2';
+const pushCapable = () => 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window;
+function pushState() {
+  if (!D().push) return 'unavailable';
+  if (!pushCapable()) return isIOS && !isStandalone() ? 'ios-install' : 'unsupported';
+  if (Notification.permission === 'denied') return 'blocked';
+  return localStorage.getItem('p828.push') && Notification.permission === 'granted' ? 'on' : 'off';
+}
+function loadScript(src) {
+  return new Promise((res, rej) => { const s = document.createElement('script'); s.src = src; s.onload = res; s.onerror = () => rej(new Error('Could not load notifications. Check your connection and try again.')); document.head.appendChild(s); });
+}
+async function fbMessaging() {
+  if (!window.firebase || !window.firebase.messaging) {
+    await loadScript('https://www.gstatic.com/firebasejs/' + FB_VER + '/firebase-app-compat.js');
+    await loadScript('https://www.gstatic.com/firebasejs/' + FB_VER + '/firebase-messaging-compat.js');
+  }
+  const c = D().push;
+  if (!firebase.apps.length) firebase.initializeApp({ apiKey: c.apiKey, authDomain: c.authDomain, projectId: c.projectId, messagingSenderId: c.messagingSenderId, appId: c.appId });
+  return firebase.messaging();
+}
+async function enablePush(quiet) {
+  const perm = quiet ? Notification.permission : await Notification.requestPermission();
+  if (perm !== 'granted') {
+    if (!quiet) toast(perm === 'denied' ? 'Notifications are blocked for Pack 828 in your phone settings.' : 'Notifications were not turned on.');
+    render(); return;
+  }
+  const reg = await navigator.serviceWorker.ready;
+  const m = await fbMessaging();
+  const token = await m.getToken({ vapidKey: D().push.vapidKey, serviceWorkerRegistration: reg });
+  if (!token) throw new Error('This phone did not give a notification address. Try again.');
+  if (!quiet || token !== localStorage.getItem('p828.push')) {
+    await api('registerDevice', { token, platform: isIOS ? 'iPhone' : (/android/i.test(navigator.userAgent) ? 'Android' : 'Computer') });
+  }
+  localStorage.setItem('p828.push', token);
+  localStorage.setItem('p828.pushChecked', String(Date.now()));
+  if (!quiet) { toast('Notifications are on for this phone'); render(); }
+}
+async function disablePush() {
+  const token = localStorage.getItem('p828.push');
+  localStorage.removeItem('p828.push');
+  try { if (token) await api('unregisterDevice', { token }); } catch (e) { /* signed out already */ }
+  try { if (D().push) { const m = await fbMessaging(); await m.deleteToken(); } } catch (e) { /* nothing to delete */ }
+}
+/* Keeps this phone's notification address current (once a day) */
+function checkPush() {
+  if (pushState() !== 'on') return;
+  if (Date.now() - Number(localStorage.getItem('p828.pushChecked') || 0) < 864e5) return;
+  enablePush(true).catch(() => {});
+}
+function notificationsHtml() {
+  const st = pushState(), u = U(), ps = D().pushStatus;
+  if (st === 'unavailable' && !u.isAdmin) return '';
+  const body = {
+    on: '<p style="margin:0 0 12px">Notifications are on for this phone. You get a notice for announcements and news about your scout.</p>' +
+      '<div class="quick" style="margin:0"><button class="btn" data-act="testPush">Send a test</button><button class="btn danger" data-act="pushOff">Turn off</button></div>',
+    off: '<p style="margin:0 0 12px">Get a notice on this phone when there\'s an announcement, or news about your scout like an adventure earned or a balance update.</p>' +
+      '<button class="btn primary block" data-act="pushOn">Turn on notifications</button>',
+    blocked: '<p style="margin:0">Notifications are blocked for Pack 828 in this phone\'s settings. Allow them there, then come back and turn them on.</p>',
+    'ios-install': '<p style="margin:0">On iPhone, add Pack 828 to your Home Screen first (tap Share, then Add to Home Screen). Then open it from the Home Screen and turn on notifications here.</p>',
+    unsupported: '<p style="margin:0">This browser can\'t show notifications from Pack 828. Use Chrome on Android, or the installed app on iPhone.</p>',
+    unavailable: '<p style="margin:0">Notifications aren\'t set up yet. Add the Firebase settings on the Config tab (SETUP.md Step 10).</p>'
+  }[st];
+  return '<section><div class="sec-head"><h2>Notifications</h2></div><div class="list"><div class="row" style="cursor:default;display:block">' + body +
+    (u.isAdmin && ps && ps.at ? '<p class="small" style="margin:12px 0 0">Last send ' + esc(stamp(ps.at)) + ': ' + (ps.sent || 0) + ' delivered' + (ps.failed ? ', ' + ps.failed + ' failed' : '') + '.' +
+      (ps.error ? ' ' + esc(ps.error) : '') + '</p>' : '') + '</div></div></section>';
+}
+
 const RANKS = ['Lion', 'Tiger', 'Wolf', 'Bear', 'Webelos', 'Arrow of Light'];
 const ik = s => String(s || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').replace(/\b(adventure|adventures|award|awards|requirements)\b/g, ' ').replace(/\s+/g, ' ').trim();
 const byReq = (a, b) => String(a.req).localeCompare(String(b.req), undefined, { numeric: true });
@@ -609,7 +703,8 @@ function scoutbookView() {
     (sb && sb.at ? '<div class="s">Last imported ' + esc(stamp(sb.at)) + (sb.file ? ' from ' + esc(sb.file) : '') + '</div>' : '<div class="s">Nothing imported yet</div>') +
     (sb && sb.error ? '<p class="err" style="margin:6px 0 0">' + esc(sb.error) + '</p>' : '') +
     (sb && sb.notOnScoutsTab && sb.notOnScoutsTab.length ? '<div class="s" style="margin-top:6px"><span class="pill wait">Not on Scouts tab</span> ' + esc(sb.notOnScoutsTab.join(', ')) + '</div>' : '') +
-    '<div class="s" style="margin-top:6px">To update: in Scoutbook Plus, Reports, Quick Export, Advancement. Save the file into the Pack 828 App Scoutbook Exports folder in Drive. It shows up here within 15 minutes.</div></div></div></div>';
+    (sb && sb.activity && sb.activity.at ? '<div class="s" style="margin-top:6px">Activity log imported ' + esc(stamp(sb.activity.at)) + ' (' + sb.activity.count + ' entries)</div>' : '') +
+    '<div class="s" style="margin-top:6px">To update: in Scoutbook Plus, use Reports, Quick Export, Advancement, and Reports, Activity Log. Save the files into the Pack 828 App Scoutbook Exports folder in Drive. They show up here within 15 minutes.</div></div></div></div>';
   if (!q.length) return out + '<div class="list"><div class="none">All caught up. Everything logged is in Scoutbook.</div></div>';
   out += '<form data-form="markScoutbook"><div class="list">' + q.map(a => '<label class="row"><input type="checkbox" class="check" name="ids" value="' + esc(a.ids.join(',')) + '"><div class="grow"><div class="t">' + esc(a.scout) + '</div><div class="s">' +
     esc(a.item) + (a.rank ? ' (' + esc(a.rank) + ')' : '') + ': ' + esc(a.what) + ', ' + esc(shortDate(a.date)) + '</div></div></label>').join('') +
@@ -753,6 +848,7 @@ function moreView() {
     '<section><div class="sec-head"><h2>Lists</h2></div><div class="list">' +
       '<button class="row" data-act="sub" data-sub="announcements"><div class="grow"><div class="t">All announcements</div></div></button>' +
       '<button class="row" data-act="sub" data-sub="todos"><div class="grow"><div class="t">Full to-do list</div></div></button></div></section>' +
+    notificationsHtml() +
     '<section><div class="sec-head"><h2>Your account</h2></div><div class="list"><div class="row" style="cursor:default"><div class="grow"><div class="t">' + esc(u.name || u.email) + '</div>' +
       '<div class="s">' + esc(u.email) + '</div><div class="s">' + esc(roleName) + ((u.scouts || []).length ? ', linked to ' + esc(u.scouts.join(', ')) : '') + '</div></div></div></div>' +
       (S.installEvt ? '<p><button class="btn block" data-act="install">Install the app on this phone</button></p>' : '') +
@@ -970,7 +1066,11 @@ const actions = {
   loginBack: () => { S.loginStep = 'email'; render(); },
   iosHint: () => { localStorage.setItem('p828.iosHint', '1'); render(); },
   install: async () => { if (!S.installEvt) return; S.installEvt.prompt(); await S.installEvt.userChoice; S.installEvt = null; render(); },
-  signOut: async () => { if (!confirm('Sign out of Pack 828 on this phone?')) return; try { await api('signOut'); } catch (e) {} signOutLocal(); },
+  signOut: async () => { if (!confirm('Sign out of Pack 828 on this phone?')) return; await disablePush(); try { await api('signOut'); } catch (e) {} signOutLocal(); },
+  pushOn: async el => { el.disabled = true; try { await enablePush(false); } catch (e) { toast(e.message); render(); } },
+  pushOff: async () => { await disablePush(); toast('Notifications are off for this phone'); render(); },
+  pushLater: () => { localStorage.setItem('p828.pushAsk', '1'); render(); },
+  testPush: async el => { el.disabled = true; try { const r = await api('testPush'); toast('Test sent to ' + r.sent + (r.sent === 1 ? ' phone' : ' phones')); } catch (e) { toast(e.message); } el.disabled = false; },
   delAnnouncement: async el => { if (!confirm('Remove this announcement for everyone?')) return; await run(() => api('deleteAnnouncement', { id: el.dataset.id }), 'Announcement removed'); },
   delTodo: async el => { if (!confirm('Delete this to-do?')) return; await run(() => api('deleteTodo', { id: el.dataset.id }), 'To-do deleted'); },
   delAdv: async el => { if (!confirm('Delete this entry?')) return; closeSheet(); await run(() => api('deleteAdvancement', { id: el.dataset.id }), 'Entry deleted'); },
@@ -1079,10 +1179,13 @@ document.addEventListener('submit', async e => {
 window.addEventListener('beforeinstallprompt', e => { e.preventDefault(); S.installEvt = e; if (S.token && S.data) render(); });
 document.addEventListener('visibilitychange', () => { if (!document.hidden && S.token && Date.now() - S.lastSync > 5 * 60 * 1000) refresh(true); });
 window.addEventListener('online', () => refresh(true));
-if ('serviceWorker' in navigator) window.addEventListener('load', () => navigator.serviceWorker.register('sw.js').catch(() => {}));
+if ('serviceWorker' in navigator) {
+  window.addEventListener('load', () => navigator.serviceWorker.register('sw.js').catch(() => {}));
+  navigator.serviceWorker.addEventListener('message', e => { if (e.data && e.data.type === 'p828-push' && S.token) refresh(true); });
+}
 
 render();
-if (S.token) refresh(!!S.data);
+if (S.token) refresh(!!S.data).then(checkPush);
 </script>
 </body>
 </html>
