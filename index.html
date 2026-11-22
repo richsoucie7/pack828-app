@@ -124,6 +124,9 @@ section{margin-top:28px}
 .mark{flex:none;width:28px;height:28px;border-radius:14px;display:grid;place-items:center;font-size:13px;font-weight:700;margin-top:1px}
 .mark.done{background:var(--green);color:#fff}
 .mark.part{border:2px solid var(--gold);color:var(--ink)}
+.mark.pend{background:var(--gold);color:#14213F}
+.mark.none{border:2px solid var(--line)}
+.req-text{font-size:15px;margin-top:2px}
 
 /* Checkbox rows */
 .check{appearance:none;width:24px;height:24px;border:2px solid var(--muted);border-radius:6px;margin:0;flex:none;cursor:pointer;display:grid;place-items:center;background:var(--surface)}
@@ -237,7 +240,7 @@ textarea.in{min-height:110px;resize:vertical}
 <script>
 /* ===== Paste the Apps Script web app URL (ends in /exec) here ===== */
 const API_URL = 'https://script.google.com/macros/s/AKfycbxt6d8Vl0sCa9zgg9MFU4XHWBNr6vsfiB_lAnYaKzbYrUzRZCfvQGtVsIS222Mi5QmC/exec';
-const APP_VERSION = '1.7.1';
+const APP_VERSION = '1.8.2';
 /* Optional: paste the OAuth Web client ID to turn on "Sign in with Google" (see SETUP.md) */
 const GOOGLE_CLIENT_ID = '254734641252-lap60rn8kjltr0eh4q7mrd8lvml9bphd.apps.googleusercontent.com';
 const googleOn = () => GOOGLE_CLIENT_ID.indexOf('PASTE_') !== 0;
@@ -674,22 +677,93 @@ function rankGroupHtml(g, scout, open) {
   return '<details class="rank-group"' + (open ? ' open' : '') + '><summary><span class="rg-title">' + esc(g.key) + '</span>' + status + '</summary>' +
     '<div class="list">' + (rr + rows || '<div class="none">Nothing recorded yet.</div>') + '</div></details>';
 }
+/* Shooting sports are signed off only by a certified rangemaster */
+const isShooting = n => /^(archery|bb|bb gun|bb guns|slingshot|slingshots)$/.test(ik(String(n || '').replace(/\([^)]*\)/g, ' ')));
+const RANK_PAGES = { 'Lion': 'lion', 'Tiger': 'tiger', 'Wolf': 'wolf', 'Bear': 'bear', 'Webelos': 'webelos', 'Arrow of Light': 'arrow-of-light' };
+const reqKey = (rank, item, req) => rank + '|' + ik(item) + '|' + String(req).trim().toLowerCase();
+/* The pack's own short description for a requirement (Requirement Text tab), if it has one */
+function reqTextFor(rank, item, req) {
+  const list = D().reqText || [], k = reqKey(rank, item, req), loose = ik(item) + '|' + String(req).trim().toLowerCase();
+  const hit = list.find(t => reqKey(t.rank, t.item, t.req) === k) || list.find(t => !t.rank && (ik(t.item) + '|' + String(t.req).trim().toLowerCase()) === loose);
+  if (hit) return hit.text;
+  const base = String(req).trim().match(/^(\d+)[a-z]$/i);   // Scoutbook's 1a, 1b, 1c share requirement 1's description
+  return base ? reqTextFor(rank, item, base[1]) : '';
+}
+/* Requirement numbers for an adventure: the pack's list if it has one, otherwise what Scoutbook and the den log show (1-6 if nothing yet) */
+function reqIdsFor(rank, item, extra) {
+  const k = ik(item), seen = new Set();
+  (D().reqText || []).forEach(t => { if ((!t.rank || t.rank === rank) && ik(t.item) === k) seen.add(String(t.req).trim()); });
+  if (!seen.size) {
+    (D().requirements || []).concat(D().denLog || []).forEach(r => { if (r.rank === rank && ik(r.item) === k && String(r.req).trim()) seen.add(String(r.req).trim()); });
+    const nums = [...seen].filter(x => /^\d+$/.test(x)).map(Number);
+    const lettered = new Set([...seen].filter(x => !/^\d+$/.test(x)).map(x => parseInt(x, 10)).filter(n => !isNaN(n)));
+    const max = (nums.length ? Math.max(...nums) : (lettered.size ? 0 : 6)) + (extra || 0);
+    for (let i = 1; i <= max; i++) if (!lettered.has(i)) seen.add(String(i));
+  } else if (extra) {
+    const nums = [...seen].map(x => parseInt(x, 10)).filter(n => !isNaN(n));
+    for (let i = 1; i <= extra; i++) seen.add(String((nums.length ? Math.max(...nums) : 0) + i));
+  }
+  return [...seen].sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
+}
 function advDetailSheet(el) {
-  const g = advTree(el.dataset.scout).find(x => x.key === el.dataset.group); if (!g) return;
-  const reqList = list => list.length ? '<div class="list">' + list.slice().sort(byReq).map(r =>
-      '<div class="row" style="cursor:default"><span class="mark done" aria-hidden="true">&#10003;</span><div class="grow"><div class="t">Requirement ' + esc(r.req) + '</div><div class="s">' +
-      esc(shortDate(r.date)) + (r.approved ? '' : ', waiting for leader approval') + (r.den ? ', logged in the app' + (r.by ? ' by ' + esc(r.by) : '') : '') + '</div>' +
-      (r.den && U().isLeader ? '<div style="margin-top:4px">' + (r.inScoutbook ? '<span class="pill ok">Entered in Scoutbook</span>' : '<span class="pill wait">Not in Scoutbook yet</span>') +
-        ' <button class="link" style="color:var(--red);font-size:14px;padding:0 0 0 8px" data-act="delDen" data-id="' + esc(r.id) + '">Remove</button></div>' : '') +
-      '</div></div>').join('') + '</div>'
-    : '<p class="small">Scoutbook didn\'t list individual requirements for this one.</p>';
-  if (el.dataset.key === '__rank') { openSheet('<h2 id="sheet-title">' + esc(g.key) + ' rank requirements</h2><p>' + esc(el.dataset.scout) + '</p>' + reqList(g.rankReqs)); return; }
-  const it = g.items[el.dataset.key]; if (!it) return;
-  const u = U(), d = it.done, a = it.app;
-  openSheet('<h2 id="sheet-title">' + esc(it.name) + '</h2><p>' + esc(el.dataset.scout) + '<br>' + esc([RANKS.includes(g.key) ? g.key : '', it.type].filter(Boolean).join(', ')) + '</p>' +
-    '<p>' + (d ? '<span class="pill ok">Earned ' + esc(shortDate(d.date)) + '</span>' + (d.source === 'Scoutbook' ? (d.awarded ? ' <span class="pill info">Presented</span>' : ' <span class="pill wait">Not presented yet</span>') : '') : '<span class="pill wait">In progress</span>') + '</p>' +
+  const ds = el.dataset;
+  S.lastDetail = { scout: ds.scout, group: ds.group, key: ds.key };
+  const g = advTree(ds.scout).find(x => x.key === ds.group); if (!g) return;
+  const u = U(), scout = ds.scout;
+  const isRankReqs = ds.key === '__rank';
+  const it = isRankReqs ? { name: g.key + ' Rank', reqs: g.rankReqs, done: g.earned, group: g.key, type: '' } : g.items[ds.key];
+  if (!it) return;
+  const rank = RANKS.includes(g.key) ? g.key : '';
+  const own = (u.scouts || []).includes(scout);
+  const shooting = isShooting(it.name), lockedShooting = shooting && !u.isRangemaster;
+  const canMark = own && !it.done && !isRankReqs && g.key !== 'Awards' && g.key !== 'Other' && !lockedShooting;
+  const byId = {};
+  it.reqs.forEach(r => { const k = String(r.req).trim().toLowerCase(); if (!byId[k] || !r.den) byId[k] = r; });
+  let ids = (g.key === 'Awards' || isRankReqs) ? [] : reqIdsFor(rank, it.name, S.reqExtra || 0);
+  it.reqs.forEach(r => { const id = String(r.req).trim(); if (id && !ids.includes(id)) ids.push(id); });
+  ids = ids.filter(id => id && !(/^\d+$/.test(id) && ids.some(x => new RegExp('^' + id + '[a-z]$', 'i').test(x))))
+    .sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
+  const textItem = isRankReqs ? g.key + ' Rank' : it.name;
+  const rows = ids.map(id => {
+    const r = byId[id.toLowerCase()], text = reqTextFor(rank, textItem, id);
+    let mark = '<span class="mark none" aria-hidden="true"></span>', sub = '', extra = '';
+    if (r && !r.den) {
+      mark = '<span class="mark done" aria-hidden="true">&#10003;</span>';
+      sub = 'Signed off ' + shortDate(r.date) + (r.approved ? '' : ', waiting for leader approval in Scoutbook');
+    } else if (r) {
+      const pending = r.source === 'Parent' && !r.inScoutbook;
+      mark = '<span class="mark ' + (pending ? 'pend' : 'done') + '" aria-hidden="true">&#10003;</span>';
+      sub = (r.source === 'Parent' ? 'Marked done by ' : 'Logged by ') + (r.by || 'a leader') + ', ' + shortDate(r.date) +
+        (r.inScoutbook ? '' : (r.source === 'Parent' ? '. A leader will check it.' : ', not in Scoutbook yet'));
+      if (u.isLeader && !lockedShooting) extra = '<div style="margin-top:4px">' + (r.inScoutbook ? '<span class="pill ok">Entered in Scoutbook</span>' : '<span class="pill wait">Not in Scoutbook yet</span>') +
+        ' <button type="button" class="link" style="color:var(--red);font-size:14px;padding:0 0 0 8px" data-act="delDen" data-id="' + esc(r.id) + '">Remove</button></div>';
+      else if (r.mine && !r.inScoutbook && !lockedShooting) extra = '<div style="margin-top:4px"><button type="button" class="link" style="color:var(--red);font-size:14px;padding:0" data-act="delDen" data-id="' + esc(r.id) + '">Undo</button></div>';
+    }
+    const box = !r && canMark;
+    return (box ? '<label class="row">' : '<div class="row" style="cursor:default">') +
+      (box ? '<input type="checkbox" class="check" name="reqs" value="' + esc(id) + '" aria-label="Requirement ' + esc(id) + ' done">' : mark) +
+      '<div class="grow"><div class="t">Requirement ' + esc(id) + '</div>' + (text ? '<div class="req-text">' + esc(text) + '</div>' : '') +
+      (sub ? '<div class="s">' + esc(sub) + '</div>' : '') + extra + '</div>' + (box ? '</label>' : '</div>');
+  }).join('');
+  const d = it.done, a = it.app;
+  const hasText = ids.some(id => reqTextFor(rank, textItem, id));
+  openSheet('<h2 id="sheet-title">' + esc(isRankReqs ? g.key + ' rank requirements' : it.name) + '</h2><p>' + esc(scout) +
+    (isRankReqs ? '' : '<br>' + esc([rank, it.type].filter(Boolean).join(', '))) + '</p>' +
+    (isRankReqs ? '' : '<p>' + (d ? '<span class="pill ok">Earned ' + esc(shortDate(d.date)) + '</span>' + (d.source === 'Scoutbook' ? (d.awarded ? ' <span class="pill info">Presented</span>' : ' <span class="pill wait">Not presented yet</span>') : '') : '<span class="pill wait">In progress</span>') + '</p>') +
     (d && d.note ? '<p class="small">' + esc(d.note) + '</p>' : '') +
-    '<h3 style="font-size:17px;margin:16px 0 8px">Requirements signed off</h3>' + reqList(it.reqs) +
+    '<form data-form="markReqs" data-scout="' + esc(scout) + '" data-rank="' + esc(rank) + '" data-item="' + esc(it.name) + '">' +
+    '<h3 style="font-size:17px;margin:16px 0 8px">Requirements</h3>' +
+    (rows ? '<div class="list">' + rows + '</div>' : '<p class="small">Scoutbook didn\'t list individual requirements for this one.</p>') +
+    (canMark ? '<p class="small" style="margin:8px 0 0">Tick the ones ' + esc(first(scout)) + ' has finished. A leader checks them and enters them in Scoutbook. ' +
+      '<button type="button" class="link" style="font-size:13px;padding:0" data-act="reqMoreDetail">Add another number</button></p>' +
+      '<div class="two" style="margin-top:12px"><label class="f"><span>Date finished</span><input class="in" type="date" name="date" value="' + todayStr() + '" max="' + todayStr() + '" required></label>' +
+      '<label class="f"><span>Note (optional)</span><input class="in" name="note" maxlength="300"></label></div>' +
+      '<p class="err" hidden></p><button class="btn primary block" type="submit">Mark done</button>' : '') +
+    '</form>' +
+    (shooting && !it.done ? '<p class="small" style="margin-top:10px">Archery, BB Gun and Slingshot are signed off only by a certified rangemaster, at district or council shooting sports events.</p>' : '') +
+    (rank && !isRankReqs ? '<p class="small" style="margin-top:14px">' + (hasText ? '' : 'Full requirement wording is in the ' + esc(rank) + ' handbook and on ') +
+      '<a href="https://www.scouting.org/programs/cub-scouts/adventures/' + RANK_PAGES[rank] + '" target="_blank" rel="noopener">' + (hasText ? 'See all ' + esc(rank) + ' adventures on scouting.org' : 'scouting.org') + '</a>.' +
+      (u.isLeader && !hasText ? ' Leaders can add short descriptions on the Requirement Text tab of the app sheet.' : '') + '</p>' : '') +
     (u.isLeader && a ? '<div class="quick">' + (a.inScoutbook ? '' : '<button class="btn primary" data-act="sbSet" data-id="' + esc(a.id) + '" data-v="1">Mark entered in Scoutbook</button>') +
       '<button class="btn danger" data-act="delAdv" data-id="' + esc(a.id) + '">Delete what was logged in the app</button></div>' : ''));
 }
@@ -721,7 +795,11 @@ function sbQueue() {
     const g = groups[k] = groups[k] || { ids: [], scout: r.scout, item: r.item, rank: r.rank, reqs: [], date: r.date };
     g.ids.push(r.id); g.reqs.push(r); if (r.date > g.date) g.date = r.date;
   });
-  Object.values(groups).forEach(g => out.push(Object.assign(g, { what: 'requirement' + (g.reqs.length === 1 ? ' ' : 's ') + g.reqs.slice().sort(byReq).map(r => r.req).join(', ') })));
+  Object.values(groups).forEach(g => {
+    const parents = [...new Set(g.reqs.filter(r => r.source === 'Parent').map(r => r.by).filter(Boolean))];
+    out.push(Object.assign(g, { what: 'requirement' + (g.reqs.length === 1 ? ' ' : 's ') + g.reqs.slice().sort(byReq).map(r => r.req).join(', ') +
+      (parents.length ? ' (marked by ' + parents.join(', ') + ')' : '') }));
+  });
   return out.sort((a, b) => a.scout.localeCompare(b.scout) || a.date.localeCompare(b.date));
 }
 function advSheet(id) {
@@ -914,7 +992,7 @@ function newAdvSheet() {
   fillAdvSelect(f); drawScoutChips(f); drawReqChips(f);
 }
 function fillAdvSelect(f) {
-  const rank = f.rank.value, list = ((D().lists || {}).adventures || []).filter(a => a.rank === rank);
+  const rank = f.rank.value, list = ((D().lists || {}).adventures || []).filter(a => a.rank === rank && (U().isRangemaster || !isShooting(a.name)));
   const opt = a => '<option value="' + esc(a.name) + '">' + esc(a.name) + '</option>';
   const req = list.filter(a => a.type === 'Required'), el = list.filter(a => a.type !== 'Required');
   f.item.innerHTML = '<option value="">Pick an adventure</option>' +
@@ -1051,8 +1129,9 @@ const actions = {
   editBal: el => balanceSheet(el.dataset.scout || ''),
   expense: el => expenseSheet(el.dataset.id),
   advItem: el => advSheet(el.dataset.id),
-  advDetail: el => advDetailSheet(el),
-  delDen: async el => { if (!confirm('Remove this requirement from what was logged in the app?')) return; closeSheet(); await run(() => api('deleteAdvancement', { ids: [el.dataset.id] }), 'Removed'); },
+  advDetail: el => { S.reqExtra = 0; advDetailSheet(el); },
+  reqMoreDetail: () => { if (!S.lastDetail) return; S.reqExtra = (S.reqExtra || 0) + 1; advDetailSheet({ dataset: S.lastDetail }); },
+  delDen: async el => { if (!confirm(U().isLeader ? 'Remove this requirement from what was logged in the app?' : 'Undo marking this requirement done?')) return; closeSheet(); await run(() => api('deleteAdvancement', { ids: [el.dataset.id] }), 'Removed'); },
   reqMore: el => { const f = el.closest('form'); f.dataset.extra = String((Number(f.dataset.extra) || 0) + 1); drawReqChips(f); },
   scoutsAll: el => { const f = el.closest('form'); const boxes = [...f.querySelectorAll('input[name=scouts]')]; const all = boxes.length && boxes.every(b => b.checked); boxes.forEach(b => { b.checked = !all; }); drawReqChips(f); },
   reqsAll: el => { const f = el.closest('form'); const boxes = [...f.querySelectorAll('input[name=reqs]:not(:disabled)')]; const all = boxes.length && boxes.every(b => b.checked); boxes.forEach(b => { b.checked = !all; }); },
@@ -1160,6 +1239,11 @@ document.addEventListener('submit', async e => {
     if (kind === 'updateExpense') {
       const status = btn ? btn.value : '';
       await api('updateExpense', { id: form.dataset.id, status, note: val('note') }); closeSheet(); toast('Expense updated');
+    }
+    if (kind === 'markReqs') {
+      const reqs = fd.getAll('reqs'); if (!reqs.length) throw new Error('Tick the requirements ' + first(form.dataset.scout) + ' has finished.');
+      await api('logAdvancement', { scouts: [form.dataset.scout], rank: form.dataset.rank, item: form.dataset.item, reqs, date: val('date'), note: val('note') });
+      closeSheet(); toast(U().isLeader ? 'Logged' : 'Marked done. A leader will check it.');
     }
     if (kind === 'markScoutbook') {
       const picked = fd.getAll('ids'); if (!picked.length) throw new Error('Tick the ones you entered in Scoutbook first.');
