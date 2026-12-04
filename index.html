@@ -187,6 +187,11 @@ body.locked{position:fixed;left:0;right:0;overflow:hidden}
 .chip input:disabled + span{background:var(--green-soft);border-color:transparent;color:var(--green);cursor:default}
 .chip.name span{min-width:0}
 .field{margin:0 0 18px}
+.req-pick .row{padding:12px 14px;gap:12px;align-items:flex-start}
+.req-pick .t{font-size:15px}
+.req-pick .req-text{font-size:14px;line-height:1.4;color:var(--muted);margin-top:2px}
+.req-pick .check{margin-top:2px}
+.req-pick .mark{width:24px;height:24px;font-size:12px;margin-top:2px}
 .scrim.open{display:block}
 .grab{width:40px;height:5px;border-radius:3px;background:var(--line);margin:4px auto 10px}
 .sheet h2{font-size:21px;margin-bottom:12px}
@@ -240,7 +245,7 @@ textarea.in{min-height:110px;resize:vertical}
 <script>
 /* ===== Paste the Apps Script web app URL (ends in /exec) here ===== */
 const API_URL = 'https://script.google.com/macros/s/AKfycbxt6d8Vl0sCa9zgg9MFU4XHWBNr6vsfiB_lAnYaKzbYrUzRZCfvQGtVsIS222Mi5QmC/exec';
-const APP_VERSION = '1.8.2';
+const APP_VERSION = '1.8.3';
 /* Optional: paste the OAuth Web client ID to turn on "Sign in with Google" (see SETUP.md) */
 const GOOGLE_CLIENT_ID = '254734641252-lap60rn8kjltr0eh4q7mrd8lvml9bphd.apps.googleusercontent.com';
 const googleOn = () => GOOGLE_CLIENT_ID.indexOf('PASTE_') !== 0;
@@ -981,7 +986,7 @@ function newAdvSheet() {
     '<label class="f"><span>Adventure</span><select class="in" name="item"></select></label>' +
     '<input class="in" name="itemOther" placeholder="Adventure or award name" maxlength="150" hidden style="margin:-6px 0 14px">' +
     '<div class="field"><div class="lbl-row"><span class="lbl">Requirements finished</span><button type="button" class="link" data-act="reqsAll">Select all</button></div>' +
-    '<div class="chips" id="reqChips"></div><p class="hint" id="reqHint" style="margin:4px 0 0"></p></div>' +
+    '<div id="reqChips"></div><p class="hint" id="reqHint" style="margin:6px 0 0"></p></div>' +
     '<label class="toggle"><input type="checkbox" class="check" name="complete"> The whole adventure is complete</label>' +
     '<div class="field"><div class="lbl-row"><span class="lbl">Scouts</span><button type="button" class="link" data-act="scoutsAll">Select all</button></div>' +
     '<div class="chips" id="scoutChips"></div><button type="button" class="link" data-act="scoutsOther" id="scoutsOtherBtn"></button></div>' +
@@ -1023,23 +1028,32 @@ function drawReqChips(f) {
     box.innerHTML = '<span class="small">' + (f.item.value === '__other' ? 'For something not on the list, mark the whole adventure complete.' : 'Pick an adventure first.') + '</span>';
     hint.textContent = ''; return;
   }
-  const k = ik(item), seen = new Set();
-  (D().requirements || []).concat(D().denLog || []).forEach(r => { if (r.rank === rank && ik(r.item) === k && String(r.req).trim()) seen.add(String(r.req).trim()); });
-  const nums = [...seen].filter(x => /^\d+$/.test(x)).map(Number), lettered = [...seen].filter(x => !/^\d+$/.test(x));
-  const letteredNums = new Set(lettered.map(x => parseInt(x, 10)).filter(n => !isNaN(n)));
-  const max = (nums.length ? Math.max(...nums) : (lettered.length ? 0 : 6)) + (Number(f.dataset.extra) || 0);
-  const ids = [];
-  for (let i = 1; i <= max; i++) if (!letteredNums.has(i)) ids.push(String(i));
-  lettered.forEach(x => ids.push(x));
-  ids.sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
+  // The pack's requirement list for this adventure, plus any numbers Scoutbook or the den log already use (like 1a, 1b)
+  const k = ik(item);
+  let ids = reqIdsFor(rank, item, Number(f.dataset.extra) || 0);
+  (D().requirements || []).concat(D().denLog || []).forEach(r => {
+    const id = String(r.req || '').trim();
+    if (id && r.rank === rank && ik(r.item) === k && !ids.includes(id)) ids.push(id);
+  });
+  ids = ids.filter(id => !(/^\d+$/.test(id) && ids.some(x => new RegExp('^' + id + '[a-z]$', 'i').test(x))))
+    .sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
   const picked = new Set([...f.querySelectorAll('input[name=reqs]:checked')].map(b => b.value));
   const scouts = [...f.querySelectorAll('input[name=scouts]:checked')].map(b => b.value);
-  box.innerHTML = ids.map(id => {
-    const done = scouts.length > 0 && scouts.every(s => scoutHasReq(s, rank, item, id));
-    return '<label class="chip"><input type="checkbox" name="reqs" value="' + esc(id) + '"' + (done ? ' disabled' : (picked.has(id) ? ' checked' : '')) + '><span>' + (done ? '&#10003; ' : '') + esc(id) + '</span></label>';
-  }).join('') + '<button type="button" class="chip" data-act="reqMore" aria-label="Add another requirement number" style="border:0;background:none;padding:0"><span>+</span></button>';
-  hint.textContent = (seen.size ? 'Numbers come from the pack\'s Scoutbook records.' : 'Numbers match the handbook.') + ' Tap + if this adventure has more.' +
-    (scouts.length ? ' Green ones are already recorded for every scout you picked.' : '');
+  let anyText = false;
+  const rows = ids.map(id => {
+    const text = reqTextFor(rank, item, id); if (text) anyText = true;
+    const have = scouts.filter(s => scoutHasReq(s, rank, item, id)), done = scouts.length > 0 && have.length === scouts.length;
+    const note = done ? 'Already recorded for ' + (scouts.length === 1 ? first(scouts[0]) : 'every scout you picked')
+      : (have.length ? 'Already recorded for ' + have.map(first).join(', ') : '');
+    const head = '<div class="grow"><div class="t">Requirement ' + esc(id) + '</div>' + (text ? '<div class="req-text">' + esc(text) + '</div>' : '') +
+      (note ? '<div class="s" style="color:var(--green)">' + esc(note) + '</div>' : '') + '</div>';
+    return done
+      ? '<div class="row" style="cursor:default"><span class="mark done" aria-hidden="true">&#10003;</span>' + head + '</div>'
+      : '<label class="row"><input type="checkbox" class="check" name="reqs" value="' + esc(id) + '"' + (picked.has(id) ? ' checked' : '') + ' aria-label="Requirement ' + esc(id) + '">' + head + '</label>';
+  }).join('');
+  box.innerHTML = '<div class="list req-pick">' + rows + '</div>' +
+    '<button type="button" class="link" data-act="reqMore" style="font-size:14px">Add another requirement number</button>';
+  hint.textContent = (anyText ? '' : 'Numbers match the handbook. ') + (scouts.length ? '' : 'Pick scouts below to see what\'s already recorded for them.');
 }
 function balanceSheet(scout) {
   const scouts = (D().scouts || []).map(s => s.name), b = (D().balances || []).find(x => x.scout === scout);
