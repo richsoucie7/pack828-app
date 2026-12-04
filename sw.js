@@ -1,5 +1,5 @@
 // Pack 828 app service worker: keeps the app opening offline. Bump CACHE when you change files.
-const CACHE = 'p828-app-v14';
+const CACHE = 'p828-app-v15';
 const SHELL = ['./', './index.html', './manifest.webmanifest', './icons/icon-96.png', './icons/icon-192.png', './icons/icon-512.png', './icons/maskable-512.png', './icons/apple-touch-icon.png'];
 
 self.addEventListener('install', e => {
@@ -16,9 +16,14 @@ self.addEventListener('fetch', e => {
   const url = new URL(req.url);
 
   // App pages: network first so updates show up, cached copy when offline
+  // (skips the browser's 10-minute page cache so a new upload shows up on the next open)
   if (req.mode === 'navigate' || (url.origin === location.origin && url.pathname.endsWith('.html'))) {
-    e.respondWith(fetch(req).then(res => { const copy = res.clone(); caches.open(CACHE).then(c => c.put('./index.html', copy)); return res; })
-      .catch(() => caches.match('./index.html')));
+    const isApp = url.origin === location.origin && /\/(index\.html)?$/.test(url.pathname);
+    e.respondWith(fetch(req.url, { cache: 'no-cache', credentials: 'same-origin' }).then(res => {
+      if (res.redirected) return Response.redirect(res.url, 302);
+      if (isApp && res.ok) { const copy = res.clone(); caches.open(CACHE).then(c => c.put('./index.html', copy)); }
+      return res;
+    }).catch(() => caches.match(isApp ? './index.html' : req).then(hit => hit || caches.match('./index.html'))));
     return;
   }
   // Own files and Google Fonts: cache first, refresh in the background
