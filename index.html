@@ -245,7 +245,7 @@ textarea.in{min-height:110px;resize:vertical}
 <script>
 /* ===== Paste the Apps Script web app URL (ends in /exec) here ===== */
 const API_URL = 'https://script.google.com/macros/s/AKfycbxt6d8Vl0sCa9zgg9MFU4XHWBNr6vsfiB_lAnYaKzbYrUzRZCfvQGtVsIS222Mi5QmC/exec';
-const APP_VERSION = '1.8.3';
+const APP_VERSION = '1.8.4';
 /* Optional: paste the OAuth Web client ID to turn on "Sign in with Google" (see SETUP.md) */
 const GOOGLE_CLIENT_ID = '254734641252-lap60rn8kjltr0eh4q7mrd8lvml9bphd.apps.googleusercontent.com';
 const googleOn = () => GOOGLE_CLIENT_ID.indexOf('PASTE_') !== 0;
@@ -953,7 +953,8 @@ function openSheet(html) {
   const f = $('#sheet-body').querySelector('input:not([type=checkbox]):not([type=file]),textarea');
   if (f && !f.value && !$('#sheet-body').querySelector('[type=file]')) setTimeout(() => f.focus(), 250);
 }
-function closeSheet() { $('#scrim').classList.remove('open'); $('#sheet').classList.remove('open'); unlockScroll(); }
+var updateReady = false;
+function closeSheet() { $('#scrim').classList.remove('open'); $('#sheet').classList.remove('open'); unlockScroll(); if (updateReady) location.reload(); }
 
 function newAnnouncementSheet() {
   const L = D().links || {};
@@ -1278,7 +1279,14 @@ window.addEventListener('beforeinstallprompt', e => { e.preventDefault(); S.inst
 document.addEventListener('visibilitychange', () => { if (!document.hidden && S.token && Date.now() - S.lastSync > 5 * 60 * 1000) refresh(true); });
 window.addEventListener('online', () => refresh(true));
 if ('serviceWorker' in navigator) {
-  window.addEventListener('load', () => navigator.serviceWorker.register('sw.js').catch(() => {}));
+  // New versions: look for one each time the app comes back on screen, then reload into it (after any open form is closed)
+  let swReg = null, hadController = !!navigator.serviceWorker.controller;
+  window.addEventListener('load', () => navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).then(r => { swReg = r; }).catch(() => {}));
+  document.addEventListener('visibilitychange', () => { if (!document.hidden && swReg) swReg.update().catch(() => {}); });
+  navigator.serviceWorker.addEventListener('controllerchange', () => {
+    if (!hadController) { hadController = true; return; }
+    if ($('#sheet').classList.contains('open')) updateReady = true; else location.reload();
+  });
   navigator.serviceWorker.addEventListener('message', e => { if (e.data && e.data.type === 'p828-push' && S.token) refresh(true); });
 }
 
